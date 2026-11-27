@@ -48,12 +48,12 @@ def main():
                 except Exception:
                     page.wait_for_timeout(2000)
 
-            # 2. 导航：统计分析 -> 运营看板
+            # 2. 导航：运营管理 -> 阳光优采订单查看
             print("      等待页面跳转...")
             page.wait_for_url(lambda url: url != login_url, timeout=180000)
 
-            print("[4/7] 导航: 统计分析 -> 运营看板...")
-            stats_menu = page.locator("a.menu-link:has(span:text('统计分析'))")
+            print("[4/7] 导航: 运营管理 -> 阳光优采订单查看...")
+            stats_menu = page.locator("a.menu-link:has(span:text('运营管理'))")
             page.wait_for_timeout(3000)
             for _ in range(30):
                 try:
@@ -62,7 +62,7 @@ def main():
                 except Exception:
                     page.wait_for_timeout(2000)
 
-            dashboard_menu = page.locator("a.menu-link:has(span:text('运营看板'))")
+            dashboard_menu = page.locator("a.menu-link:has(span:text('阳光优采订单查看'))")
             page.wait_for_timeout(3000)
             for _ in range(30):
                 try:
@@ -72,23 +72,28 @@ def main():
                     page.wait_for_timeout(2000)
 
             # 3. 等待iframe出现
-            print("[5/7] 等待看板加载...")
-            iframe = page.frame_locator("iframe[src*='shujutongjinew']")
+            print("[5/7] 等待页面加载...")
+            iframe = page.frame_locator("iframe[src*='order_xyt_zz_all']")
             print("      已定位到iframe")
 
             # 4. 记录已有文件，点击导出
             existing = set(glob.glob(os.path.join(DOWNLOAD_DIR, '*.xlsx')))
             print("[6/7] 点击导出订单...")
-            export_button = iframe.locator("#btnExportOrder")
-            page.wait_for_timeout(3000)
 
-            # 使用 Playwright 的下载事件
+            # 新页面是异步导出：工具栏「导出看板订单」-> 弹窗「导出订单」（日期留空 = 导出全部订单），
+            # 页面会轮询任务状态，Excel 生成后自动触发下载，无需手动点「下载 Excel」
+            # 注意：页面缩放 75% 时 Playwright 的真实点击在该 iframe 内会一直等待直至超时，必须用 JS 点击
             with page.expect_download(timeout=180000) as download_info:
                 for _ in range(30):
                     try:
-                        # 先滚动到元素位置，再用 JS 点击
-                        export_button.scroll_into_view_if_needed()
-                        page.evaluate("document.querySelector('iframe[src*=\"shujutongjinew\"]').contentDocument.querySelector('#btnExportOrder').click()")
+                        iframe.locator(
+                            ".fui-toolbar a.mini-button:has(span.mini-button-text:text-is('导出看板订单'))"
+                        ).evaluate("el => el.click()")
+                        export_window = iframe.locator("#dashboardOrderExport")
+                        export_window.wait_for(state="visible", timeout=10000)
+                        export_window.locator(
+                            "a.mini-button:has(span.mini-button-text:text-is('导出订单'))"
+                        ).evaluate("el => el.click()")
                         print("      导出按钮已点击")
                         break
                     except Exception as e:
