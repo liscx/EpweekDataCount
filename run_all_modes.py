@@ -468,17 +468,33 @@ def set_public_permission(token, spreadsheet_token):
         print(f"[WARN] 设置权限失败: {e}")
 
 
+def _read_spreadsheet_token_file(path):
+    """读取 spreadsheet_token.json，返回解析后的 dict。
+
+    该文件以前读写都不指定编码（Windows 下默认 GBK），所以已有的文件可能是 GBK，
+    也可能是 UTF-8（带或不带 BOM）。这里先按 UTF-8 读，失败再按 GBK 读，避免编码不一致导致飞书更新失败。
+    """
+    with open(path, 'rb') as f:
+        raw = f.read()
+    for enc in ('utf-8-sig', 'gbk'):
+        try:
+            return json.loads(raw.decode(enc))
+        except UnicodeDecodeError:
+            continue
+    # 两种编码都解不出：按 UTF-8 解码，抛出原始的解码错误便于排查
+    return json.loads(raw.decode('utf-8'))
+
+
 def load_or_create_spreadsheet(token):
     if os.path.exists(SPREADSHEET_TOKEN_FILE):
-        with open(SPREADSHEET_TOKEN_FILE, 'r') as f:
-            info = json.load(f)
-            print(f"复用已有在线表格: {info['token']}")
-            ss_token = info['token']
+        info = _read_spreadsheet_token_file(SPREADSHEET_TOKEN_FILE)
+        print(f"复用已有在线表格: {info['token']}")
+        ss_token = info['token']
     else:
         title = f"阳光优采订单统计_{datetime.now().strftime('%Y%m%d')}"
         ss_token = create_spreadsheet(token, title)
         print(f"创建新在线表格: {ss_token}")
-        with open(SPREADSHEET_TOKEN_FILE, 'w') as f:
+        with open(SPREADSHEET_TOKEN_FILE, 'w', encoding='utf-8') as f:
             json.dump({"token": ss_token, "title": title, "created": datetime.now().isoformat()}, f)
     # 确保权限为任何人可编辑
     set_public_permission(token, ss_token)
