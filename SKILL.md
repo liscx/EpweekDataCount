@@ -14,12 +14,18 @@ weekDataCount/
 ├── friday_stats.py          # 周五统计脚本
 ├── normal_stats.py          # 日常综合统计脚本
 ├── gys_count.py             # 供应商统计 Top10（周五附带执行）
+├── gys_export.py            # 登录平台、导出审核通过的供应商数据并过滤测试数据（手动单独运行）
+├── _ext/gen_gysdz.py        # 大屏供应商分析：读 Data/supplier_data.xlsx + Data/source_data.xlsx，生成 dashboard-gysdz.json（周五 15 点后执行）
 ├── notify/
 │   ├── email_notify.py      # 邮件通知模块
 │   └── feishu_sheet.py      # 飞书在线表格更新 + 消息通知
 ├── config.yaml              # 邮件配置
 ├── Data/
-│   └── source_data.xlsx     # 导出的原始订单数据
+│   ├── source_data.xlsx     # 导出的原始订单数据
+│   ├── supplier_data.xlsx   # 导出的审核通过的供应商数据（gys_export.py 生成）
+│   ├── 阳光优采供应商结算.xlsx  # 人工维护：对账结算
+│   ├── 专区电商入驻表.xlsx      # 人工维护：各专区电商入驻
+│   └── 专区支付率.txt           # 人工维护：各专区采购人支付率（缺失时按 100% 计）
 └── result/
     └── analysis_results_{时间戳}_{M/F/LM/NM/GYS}.xlsx  # 统计结果
 ```
@@ -108,6 +114,8 @@ Step 2: 按模式调用对应统计脚本
   周一 → monday_stats.run()
   周五 → friday_stats.run() + gys_count.run()
   日常 → normal_stats.run()
+  周五 15 点后 → gys_export + _ext/gen_gysdz.py（每天只成功执行一次，标记文件 friday_pm_done.txt；
+                  只生成大屏文件，不发邮件、不更新飞书）
   ↓
 Step 3: email_notify 发送邮件（仅日常模式）
   ↓

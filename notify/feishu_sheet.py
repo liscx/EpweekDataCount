@@ -71,7 +71,10 @@ def update_online_sheet(mode, xlsx_path):
             send_text(f"在线表格已更新（{sheet_label}）: {sheet_url}", chat_id)
         print(f"  在线表格: {sheet_url}")
 
+    except ModuleNotFoundError as e:
+        # 容灾：本机环境可能没装 feishu_notify 等依赖（远程环境有），缺包时直接跳过，不影响主流程
+        print(f"[SKIP] {sheet_label} 更新跳过：当前环境缺少依赖（{e}）")
     except Exception as e:
-        print(f"[WARN] 更新在线表格失败: {e}")
+        print(f"[WARN] 更新在线表格失败，跳过: {e}")
         import traceback
         traceback.print_exc()
