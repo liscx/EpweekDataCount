@@ -5,11 +5,23 @@ import calendar
 from datetime import datetime
 from pathlib import Path
 
-# 读取 Excel（优先 Data/source_data.xlsx，否则 src/assets/阳光优采交易订单.xlsx）
-_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# 读取 Excel：两个路径的订单表都可用
+#   1) 项目外 Data/source_data.xlsx（自动化流水线投放位置）
+#   2) 项目内 src/assets/阳光优采交易订单.xlsx（项目自带，默认使用，数据最新）
+#   3) 也可用环境变量 ORDER_SOURCE 显式指定，如 D:/dataView/源数据/source_data.xlsx
+# 所有路径基于本脚本所在目录解析，不依赖运行时工作目录
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_BASE = os.path.dirname(_HERE)
 _PRIMARY = os.path.join(_BASE, 'Data', 'source_data.xlsx')
-_FALLBACK = os.path.join('src', 'assets', '阳光优采交易订单.xlsx')
-df = pd.read_excel(_PRIMARY if os.path.exists(_PRIMARY) else _FALLBACK)
+_FALLBACK = os.path.join(_HERE, 'src', 'assets', '阳光优采交易订单.xlsx')
+_ENV_SOURCE = os.environ.get('ORDER_SOURCE', '').strip()
+if _ENV_SOURCE and os.path.exists(_ENV_SOURCE):
+    _SOURCE_PATH = _ENV_SOURCE
+elif os.path.exists(_PRIMARY):
+    _SOURCE_PATH = _PRIMARY
+else:
+    _SOURCE_PATH = _FALLBACK
+df = pd.read_excel(_SOURCE_PATH)
 
 # 按订单号去重，取订单首行金额
 orders = df.drop_duplicates(subset='订单号', keep='first').copy()
@@ -169,11 +181,14 @@ if len(orders) > 0:
     new_zones_list = []
     for zone_name in current_month_zones:
         if zone_name not in zones_with_history:
-            # 获取该专区本月的订单金额
-            zone_amount = orders[(orders['专区名称'] == zone_name) & (orders['日期'] >= cur_month_start)]['订单金额（元）'].sum()
+            # 获取该专区本月的订单数据（金额 + 订单数）
+            zone_orders = orders[(orders['专区名称'] == zone_name) & (orders['日期'] >= cur_month_start)]
+            zone_amount = zone_orders['订单金额（元）'].sum()
+            zone_count = int(zone_orders['订单号'].count())
             new_zones_list.append({
                 'name': zone_name,
-                'amount': round(zone_amount, 2)
+                'amount': round(zone_amount, 2),
+                'count': zone_count
             })
 
     new_zones_list.sort(key=lambda x: x['amount'], reverse=True)
@@ -325,6 +340,52 @@ local_suppliers['amount'] = local_suppliers['amount'].round(2)
 local_suppliers = local_suppliers.sort_values('amount', ascending=False)
 local_suppliers_list = local_suppliers.rename(columns={'供应商': 'name'}).to_dict('records')
 
+# ============ 商品采购排行 ============
+# 行级（不按订单号去重）：每个订单行 = 一个商品采购明细。
+# 采购件数 = 商品数量 求和；金额 = 订单金额 按订单内行数均摊
+# （订单金额同一订单内恒定，均摊可避免多行订单重复计总额，保证与全屏总额对账一致）。
+# 兼容：不同批次订单表列可能略有差异，缺列时补空，保证后续聚合不崩。
+_product_line = df.dropna(subset=['订单金额（元）']).copy()
+_product_line['line_amount'] = _product_line['订单金额（元）'] / _product_line.groupby('订单号')['订单号'].transform('size')
+if '商品数量' in _product_line.columns:
+    _product_line['商品数量'] = _product_line['商品数量'].fillna(0)
+else:
+    _product_line['商品数量'] = 0
+if '商品名称' not in _product_line.columns:
+    _product_line['商品名称'] = ''
+product_purchase = _product_line.groupby('商品名称').agg(
+    quantity=('商品数量', 'sum'),
+    amount=('line_amount', 'sum')
+).reset_index()
+product_purchase['amount'] = product_purchase['amount'].round(2)
+product_purchase = product_purchase[
+    product_purchase['商品名称'].notna() &
+    (product_purchase['商品名称'].astype(str).str.strip() != '')
+]
+product_purchase_list = product_purchase.rename(columns={'商品名称': 'name'}).to_dict('records')
+
+# ============ 三级类目排行（Top10） ============
+# 行级（不按订单号去重）：按「商品目录名称」(三级类目) 聚合。
+# 采购件数 = 商品数量 求和；金额 = 订单金额 按订单内行数均摊求和（与商品采购排行同口径，可对账）。
+# 兼容：早期订单表没有「商品目录名称」列，此时该榜为空，不影响其余指标与报表区块。
+if '商品目录名称' in _product_line.columns:
+    category = _product_line.groupby('商品目录名称').agg(
+        count=('商品数量', 'sum'),
+        amount=('line_amount', 'sum')
+    ).reset_index()
+    category['amount'] = category['amount'].round(2)
+    category = category[
+        category['商品目录名称'].notna() &
+        (category['商品目录名称'].astype(str).str.strip() != '')
+    ]
+    category = category.sort_values('amount', ascending=False).head(10)
+    category_top10_list = [
+        {'name': r['商品目录名称'], 'amount': float(r['amount']), 'count': int(r['count'])}
+        for _, r in category.iterrows()
+    ]
+else:
+    category_top10_list = []
+
 # 电商/本地供应商数(有订单)
 ecommerce_supplier_count = ecommerce['供应商'].nunique()
 local_supplier_count = local['供应商'].nunique()
@@ -333,11 +394,127 @@ local_supplier_count = local['供应商'].nunique()
 buyer_top10_share = round(buyer_rank.head(10)['amount'].sum() / total_amount, 6) if total_amount > 0 else 0
 supplier_top10_share = round(supplier_rank.head(10)['amount'].sum() / total_amount, 6) if total_amount > 0 else 0
 
+# ============ 专区销售明细报表（weekDataCount 同口径，供 /list 页使用） ============
+# 时间口径：以订单数据最新日期为基准，动态生成 5 个区块
+#   上周 = 最新日期所在周的上一整周（周一~周日）
+#   本周 = 最新日期所在周（周一~最新日期）
+#   上月 = 最新日期月份的前一自然月（整月）
+#   本月 = 最新日期所在自然月（1号~最新日期）
+#   全量 = 全部订单
+# 每个区块统计两组：供应商类型 / 专区，均为订单号去重后按订单首行金额汇总。
+def _build_report_group(frame, dim_col, dim_header, key, label):
+    grouped = frame.groupby(dim_col).agg(
+        orders=('订单号', 'count'),
+        amount=('订单金额（元）', 'sum')
+    ).reset_index()
+    grouped['amount'] = grouped['amount'].round(2)
+    grouped = grouped.sort_values('amount', ascending=False)
+    rows = [
+        {'name': str(r[dim_col]), 'orders': int(r['orders']), 'amount': float(r['amount'])}
+        for _, r in grouped.iterrows()
+    ]
+    return {
+        'key': key,
+        'label': label,
+        'dimHeader': dim_header,
+        'rows': rows,
+        'total': {
+            'orders': int(frame['订单号'].nunique()),
+            'amount': round(float(frame['订单金额（元）'].sum()), 2)
+        }
+    }
+
+
+def _fmt_range(start, end):
+    return f"{start.strftime('%Y-%m-%d')} ~ {end.strftime('%Y-%m-%d')}"
+
+
+report_sections = []
+if len(orders) > 0:
+    _max_dt = orders['日期'].max()
+    _this_week_mon = _max_dt - pd.Timedelta(days=_max_dt.weekday())
+    _this_week_mon = _this_week_mon.replace(hour=0, minute=0, second=0, microsecond=0)
+    _last_week_sun = _this_week_mon - pd.Timedelta(days=1)
+    _last_week_mon = _last_week_sun - pd.Timedelta(days=_last_week_sun.weekday())
+    _this_month_start = _max_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if _max_dt.month == 1:
+        _prev_year, _prev_month = _max_dt.year - 1, 12
+    else:
+        _prev_year, _prev_month = _max_dt.year, _max_dt.month - 1
+    _prev_month_start = _max_dt.replace(year=_prev_year, month=_prev_month, day=1, hour=0, minute=0, second=0, microsecond=0)
+    _prev_month_end = (_this_month_start - pd.Timedelta(days=1)).replace(hour=23, minute=59, second=59, microsecond=999999)
+
+    _periods = [
+        ('上周', f"上周（{_fmt_range(_last_week_mon, _last_week_sun)}）",
+         orders[(orders['日期'] >= _last_week_mon) & (orders['日期'] <= _last_week_sun + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1))]),
+        ('本周', f"本周（{_fmt_range(_this_week_mon, _max_dt)}）",
+         orders[orders['日期'] >= _this_week_mon]),
+        ('上月', f"上月（{_prev_year}-{_prev_month:02d}）",
+         orders[(orders['日期'] >= _prev_month_start) & (orders['日期'] <= _prev_month_end)]),
+        ('本月', f"本月（{_max_dt.year}-{_max_dt.month:02d}）",
+         orders[orders['日期'] >= _this_month_start]),
+        ('全量', '全量', orders)
+    ]
+    for _period, _title, _frame in _periods:
+        report_sections.append({
+            'title': _title,
+            'period': _period,
+            'groups': [
+                _build_report_group(_frame, '供应商类型', '供应商类型', 'supplier', '按供应商类型'),
+                _build_report_group(_frame, '专区名称', '专区', 'zone', '按专区')
+            ]
+        })
+
+# ============ 本月供应商 Top10 统计（gys_count.py 口径） ============
+# 三张榜：服务采购人数 / 总销售额 / 总销售订单，均取本月数据、按供应商聚合
+# 沿用 gys_count.py 的聚合口径：采购人 nunique、订单号 nunique、订单金额 sum
+supplier_top10 = {}
+if len(orders) > 0:
+    _ref = orders['日期'].max()
+    _month_df = orders[(orders['日期'].dt.year == _ref.year) & (orders['日期'].dt.month == _ref.month)].copy()
+
+    def _top10(agg, sort_col, cols):
+        g = agg.sort_values(sort_col, ascending=False).head(10).reset_index(drop=True)
+        out = []
+        for _, r in g.iterrows():
+            item = {}
+            for col in cols:
+                v = r[col]
+                if col == '供应商':
+                    item[col] = str(v)
+                elif col in ('服务采购人数', '订单数量'):
+                    item[col] = int(v)
+                else:
+                    item[col] = round(float(v), 2)
+            out.append(item)
+        return out
+
+    _agg_buyer = _month_df.groupby('供应商').agg(
+        服务采购人数=('采购人', 'nunique'),
+        订单总额=('订单金额（元）', 'sum'),
+        订单数量=('订单号', 'nunique')
+    ).reset_index()
+    _agg_amount = _month_df.groupby('供应商').agg(
+        订单总额=('订单金额（元）', 'sum'),
+        订单数量=('订单号', 'nunique')
+    ).reset_index()
+    _agg_order = _month_df.groupby('供应商').agg(
+        订单数量=('订单号', 'nunique'),
+        订单总额=('订单金额（元）', 'sum')
+    ).reset_index()
+
+    supplier_top10 = {
+        'month': f"{_ref.year}-{_ref.month:02d}",
+        'top10Buyer': _top10(_agg_buyer, '服务采购人数', ['供应商', '服务采购人数', '订单总额', '订单数量']),
+        'top10Amount': _top10(_agg_amount, '订单总额', ['供应商', '订单总额', '订单数量']),
+        'top10Order': _top10(_agg_order, '订单数量', ['供应商', '订单数量', '订单总额'])
+    }
+
 # ============ 组装结果 ============
 result = {
     "generatedAt": now.strftime('%Y-%m-%d %H:%M'),
     "dataEndDate": data_end_date,
-    "source": "阳光优采交易订单.xlsx",
+    "source": os.path.basename(_SOURCE_PATH),
     "kpis": {
         "totalAmount": total_amount,
         "totalOrders": total_orders,
@@ -373,16 +550,22 @@ result = {
     "supplierRank": supplier_rank_list,
     "ecommerceSuppliers": ecommerce_suppliers_list,
     "localSuppliers": local_suppliers_list,
-    "newZones": new_zones_list
+    "productPurchase": product_purchase_list,
+    "categoryTop10": category_top10_list,
+    "newZones": new_zones_list,
+    "reportSections": report_sections,
+    "supplierTop10": supplier_top10
 }
 
-# 保存到 JSON
-output_path = Path('src/data/dashboard.json')
+# 保存到 JSON（基于脚本目录，避免依赖运行时工作目录）
+output_path = Path(_HERE) / 'src' / 'data' / 'dashboard.json'
 output_path.parent.mkdir(parents=True, exist_ok=True)
 with open(output_path, 'w', encoding='utf-8') as f:
     json.dump(result, f, ensure_ascii=False, indent=2)
 
+print(f'数据源: {_SOURCE_PATH}')
 print(f'数据已生成: {output_path}')
 print(f'总订单数: {total_orders}')
 print(f'总金额: {total_amount:,.2f}')
 print(f'数据截至: {data_end_date}')
+print(f'报表区块: {len(report_sections)} 个')

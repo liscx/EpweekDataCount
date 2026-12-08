@@ -14,7 +14,10 @@ import shutil
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _PROJECT = os.path.dirname(_HERE)
 _SCRIPT = os.path.join(_HERE, "process_data.py")
-_EXT_OUTPUT_FILE = os.path.join(_PROJECT, "src", "data", "dashboard.json")
+# 外部脚本用 __file__ 所在目录（即 _ext）拼路径，实际落点是 _ext/src/data
+_EXT_OUTPUT_FILE = os.path.join(_HERE, "src", "data", "dashboard.json")
+# 兼容旧版外部脚本可能写到项目根目录 src/data 的情况
+_LEGACY_OUTPUT_FILE = os.path.join(_PROJECT, "src", "data", "dashboard.json")
 
 
 def _resolve_output_dir():
@@ -46,9 +49,10 @@ def run():
         mod.__file__ = _SCRIPT
         spec.loader.exec_module(mod)
 
-        if os.path.exists(_EXT_OUTPUT_FILE):
+        src_file = _EXT_OUTPUT_FILE if os.path.exists(_EXT_OUTPUT_FILE) else _LEGACY_OUTPUT_FILE
+        if os.path.exists(src_file):
             dest = os.path.join(output_dir, "dashboard.json")
-            shutil.move(_EXT_OUTPUT_FILE, dest)
+            shutil.move(src_file, dest)
             print(f"[loader] 输出已生成: {dest}")
             return dest
         return None
